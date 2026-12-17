@@ -36,7 +36,7 @@
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="../meshes/my_4dof_scara_link1.stl" scale="0.001 0.001 0.001"/></geometry>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link1.stl" scale="0.001 0.001 0.001"/></geometry>
       <material name="white"/>
     </visual>
     <!-- simplified collision -->
@@ -75,7 +75,7 @@
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="../meshes/my_4dof_scara_link2.stl" scale="0.001 0.001 0.001"/></geometry>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link2.stl" scale="0.001 0.001 0.001"/></geometry>
       <material name="orange"/>
     </visual>
     <!-- simplified collision -->
@@ -128,7 +128,7 @@
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="../meshes/my_4dof_scara_link3.stl" scale="0.001 0.001 0.001"/></geometry>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link3.stl" scale="0.001 0.001 0.001"/></geometry>
       <material name="black"/>
     </visual>
     <!-- simplified collision -->
@@ -162,7 +162,7 @@
     </inertial>
     <visual>
       <origin xyz="0 0 0" rpy="0 0 0"/>
-      <geometry><mesh filename="../meshes/my_4dof_scara_link4.stl" scale="0.001 0.001 0.001"/></geometry>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link4.stl" scale="0.001 0.001 0.001"/></geometry>
       <material name="black"/>
     </visual>
     <!-- simplified collision -->
