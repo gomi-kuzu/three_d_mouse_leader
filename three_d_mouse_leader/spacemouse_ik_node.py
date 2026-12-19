@@ -50,6 +50,17 @@ Parameters:
                                大きいほど特異点で安定するが、追従性能が低下する
   manipulability_threshold (float) : 可変ダンピング開始閾値 w0 (デフォルト: 0.04)
                                可操作度 w がこの値を下回ると λ が増大し始める
+  manipulability_mode (str)  : 可操作度の計算方法 (デフォルト: "raw")
+                               "raw"        : 重み付き J の特異値の積 (1e-4 以下の特異値は除外, 従来動作)
+                               "normalized" : 全特異値の積を、起動時に可動範囲内でサンプリングした
+                                              最大値で割った 0〜1 の値。ロボットの大きさに依存しないので
+                                              閾値を「最良姿勢に対する割合」で決められる (SCARA 等の小型機向け)
+  min_manipulability (float) : 可操作度の下限 (デフォルト: 0.0 = 無効, normalized モードのみ)
+                               次周期の w がこれを下回る場合、w を下げる成分 (∇w 方向) を
+                               関節速度から取り除く。特異点に張り付いて抜け出せなくなるのを防ぐ
+  max_joint_velocity_deg_s (float) : IK 出力の関節速度上限 [deg/s] (デフォルト: 0.0 = 無効)
+                               全関節を同じ比率で縮めるので手先の移動方向は変わらない。
+                               下流ドライバの速度制限と揃えると指令が実機より先行しない
 
 """
 
@@ -446,6 +457,9 @@ class SpaceMouseIKNode(Node):
         self.declare_parameter("variable_damping", True)
         self.declare_parameter("damping_lambda", 0.05)
         self.declare_parameter("manipulability_threshold", 0.04)
+        self.declare_parameter("manipulability_mode", "raw")
+        self.declare_parameter("min_manipulability", 0.0)
+        self.declare_parameter("max_joint_velocity_deg_s", 0.0)
         self.declare_parameter("min_joint_max_velocity", 1.0)
         # 実測角への補正（ドリフト対策のため既定は無効）
         self.declare_parameter("feedback_correction_enabled", False)
@@ -614,6 +628,22 @@ class SpaceMouseIKNode(Node):
         self._variable_damping: bool = _as_bool(self.get_parameter("variable_damping").value)
         self._damping_lambda: float = self.get_parameter("damping_lambda").value
         self._manipulability_threshold: float = self.get_parameter("manipulability_threshold").value
+        self._manipulability_mode: str = str(
+            self.get_parameter("manipulability_mode").value
+        ).strip().lower()
+        if self._manipulability_mode not in ("raw", "normalized"):
+            raise ValueError(
+                f"manipulability_mode='{self._manipulability_mode}' は未対応です (raw / normalized)。"
+            )
+        self._min_manipulability: float = float(self.get_parameter("min_manipulability").value)
+        if self._min_manipulability > 0.0 and self._manipulability_mode != "normalized":
+            self.get_logger().warn(
+                "min_manipulability は manipulability_mode='normalized' でのみ有効です。無効化します。"
+            )
+            self._min_manipulability = 0.0
+        self._max_joint_velocity: float = math.radians(
+            float(self.get_parameter("max_joint_velocity_deg_s").value)
+        )
         self._min_joint_max_velocity: float = self.get_parameter("min_joint_max_velocity").value
         self._feedback_correction_enabled: bool = _as_bool(
             self.get_parameter("feedback_correction_enabled").value
@@ -757,24 +787,69 @@ class SpaceMouseIKNode(Node):
         ], dtype=jnp.float64)
         _W_sqrt = jnp.diag(jnp.sqrt(_w_diag))
 
+        _ctrl_idx = jnp.array(self._frax_indices)
+        _normalized = self._manipulability_mode == "normalized"
+        _sv_eps = 1e-4
+
+        def _weighted_jacobian(q_full):
+            J, _ = self._robot.velocity_control_matrices(q_full)
+            return _W_sqrt @ J[:, _ctrl_idx]          # W^(1/2) J_ctrl  (6, n_ctrl)
+
+        def _raw_manipulability(s):
+            """特異値 s から (正規化前の) 可操作度を計算する。"""
+            if _normalized:
+                # 全特異値の積 = sqrt(det(J_w^T J_w))。特異点で正しく 0 になる。
+                return jnp.prod(s)
+            # 従来動作: rank-deficient なモデルでも det ベースの常時 0 を回避するため、
+            # 制御可能な特異値成分 (> eps) のみで評価する。
+            return jnp.where(
+                jnp.any(s > _sv_eps),
+                jnp.prod(jnp.where(s > _sv_eps, s, 1.0)),
+                0.0,
+            )
+
+        # normalized モード: 可動範囲内のランダム姿勢で最大可操作度を求めて正規化係数とする
+        _manip_scale = 1.0
+        if _normalized:
+            n_samples = 4000
+            lo = np.where(np.isfinite(self._joint_lo), self._joint_lo, -np.pi)
+            hi = np.where(np.isfinite(self._joint_hi), self._joint_hi, np.pi)
+            rng = np.random.default_rng(0)
+            q_ctrl = rng.uniform(lo, hi, size=(n_samples, self._n_joints))
+            q_samples = np.tile(self._q_full, (n_samples, 1))
+            q_samples[:, self._frax_indices] = q_ctrl
+
+            @jax.jit
+            def _sample_manip(qs):
+                return jax.vmap(
+                    lambda q: _raw_manipulability(
+                        jnp.linalg.svd(_weighted_jacobian(q), compute_uv=False)
+                    )
+                )(qs)
+
+            w_samples = np.asarray(_sample_manip(jnp.asarray(q_samples, dtype=jnp.float64)))
+            w_ref = float(np.max(w_samples))
+            if not np.isfinite(w_ref) or w_ref <= 0.0:
+                raise RuntimeError("可操作度の正規化係数を計算できませんでした (w_ref <= 0)。")
+            _manip_scale = 1.0 / w_ref
+            self.get_logger().info(
+                f"可操作度を正規化: w_ref={w_ref:.4g} ({n_samples} 姿勢中の最大値), "
+                f"中央値 w={np.median(w_samples) * _manip_scale:.3f}, "
+                f"閾値 w0={self._manipulability_threshold}"
+            )
+
+        def _manipulability(s):
+            return _raw_manipulability(s) * _manip_scale
+
+        _joint_vel_cap = float(self._max_joint_velocity)
+
         @jax.jit
         def _diff_ik_step(q_full, task_vel):
-            J, _ = self._robot.velocity_control_matrices(q_full)
-            J_ctrl = J[:, jnp.array(self._frax_indices)]
-            # 重み付きヤコビアン: W^(1/2) J_ctrl
-            J_w = _W_sqrt @ J_ctrl          # (6, n_ctrl)
+            J_w = _weighted_jacobian(q_full)
 
             if self._singularity_avoidance:
-                # SVD ベースの可操作度。
-                # rank-deficient なモデルでも det ベースの常時 0 を回避し、
-                # 制御可能な特異値成分のみで評価する。
-                s = jnp.linalg.svd(J_w, compute_uv=False)
-                eps = jnp.asarray(1e-4, dtype=jnp.float64)
-                w = jnp.where(
-                    jnp.any(s > eps),
-                    jnp.prod(jnp.where(s > eps, s, 1.0)),
-                    0.0,
-                )
+                U, s, Vt = jnp.linalg.svd(J_w, full_matrices=False)
+                w = _manipulability(s)
                 if self._variable_damping:
                     # Nakamura & Hanafusa 型可変ダンピング
                     # w < w0 のとき: λ = λ_max * (1 - w/w0)^2
@@ -792,16 +867,21 @@ class SpaceMouseIKNode(Node):
                 else:
                     # 固定ダンピング
                     lam = jnp.asarray(self._damping_lambda, dtype=jnp.float64)
-                # DLS 擬似逆行列 (right form): J^T (J J^T + λ^2 I)^{-1}
-                JJT = J_w @ J_w.T           # (6, 6)
-                J_w_pinv = J_w.T @ jnp.linalg.inv(
-                    JJT + lam ** 2 * jnp.eye(6, dtype=jnp.float64)
-                )
+                # DLS 擬似逆行列を SVD で計算: V diag(s / (s^2 + λ^2)) U^T
+                # (= J^T (J J^T + λ^2 I)^{-1} と同値。J J^T が rank 落ちしていても
+                #  λ = 0 で NaN にならない。λ = 0 では eps 以下の特異値を切り捨てた pinv)
+                denom = s ** 2 + lam ** 2
+                s_inv = jnp.where(denom > _sv_eps ** 2, s / jnp.maximum(denom, _sv_eps ** 2), 0.0)
+                J_w_pinv = Vt.T @ jnp.diag(s_inv) @ U.T   # (n_ctrl, 6)
             else:
                 # 従来動作: 通常の擬似逆行列
                 J_w_pinv = jnp.linalg.pinv(J_w)  # (n_ctrl, 6)
 
             qd = J_w_pinv @ (_W_sqrt @ task_vel)
+            if _joint_vel_cap > 0.0:
+                # 全関節を同じ比率で縮める (手先の移動方向を保つ)
+                peak = jnp.max(jnp.abs(qd))
+                qd = qd * jnp.minimum(1.0, _joint_vel_cap / jnp.maximum(peak, 1e-12))
             max_vel = jnp.asarray(self._joint_max_vel, dtype=jnp.float64)
             qd = jnp.clip(qd, -max_vel, max_vel)
             return qd
@@ -813,19 +893,29 @@ class SpaceMouseIKNode(Node):
             _, T_ee = self._robot.velocity_control_matrices(q_full)
             return T_ee
 
-        # 可操作度計算用 JIT 関数 (SVD ベース)
+        # 可操作度計算用 JIT 関数 (SVD ベース, normalized モードでは正規化済み)
         @jax.jit
         def _compute_manipulability(q_full):
-            J, _ = self._robot.velocity_control_matrices(q_full)
-            J_ctrl = J[:, jnp.array(self._frax_indices)]
-            J_w = _W_sqrt @ J_ctrl
-            s = jnp.linalg.svd(J_w, compute_uv=False)
-            eps = jnp.asarray(1e-4, dtype=jnp.float64)
-            return jnp.where(
-                jnp.any(s > eps),
-                jnp.prod(jnp.where(s > eps, s, 1.0)),
-                0.0,
-            )
+            s = jnp.linalg.svd(_weighted_jacobian(q_full), compute_uv=False)
+            return _manipulability(s)
+
+        # 可操作度下限用: w = sqrt(det(J_w^T J_w)) * scale (= 特異値の積, 勾配が滑らか)
+        def _manipulability_det(q_full):
+            A = _weighted_jacobian(q_full)
+            return jnp.sqrt(jnp.maximum(jnp.linalg.det(A.T @ A), 0.0)) * _manip_scale
+
+        self._manip_value_and_grad = None
+        if self._min_manipulability > 0.0:
+            if self._n_joints > 6:
+                self.get_logger().warn(
+                    "制御関節数が 6 を超えるため min_manipulability は無効です。"
+                )
+                self._min_manipulability = 0.0
+            else:
+                self._manip_value_and_grad = jax.jit(jax.value_and_grad(_manipulability_det))
+                self._manip_value_and_grad(
+                    jnp.array(self._q_full, dtype=jnp.float64)
+                )[0].block_until_ready()
 
         # ウォームアップ
         _diff_ik_step(
@@ -843,7 +933,9 @@ class SpaceMouseIKNode(Node):
         self._compute_manipulability = _compute_manipulability
         _sa_mode = (
             f"DLS ({'variable' if self._variable_damping else 'fixed'}, "
-            f"λ={self._damping_lambda}, w0={self._manipulability_threshold})"
+            f"λ={self._damping_lambda}, w0={self._manipulability_threshold}, "
+            f"w={self._manipulability_mode}, w_min={self._min_manipulability}, "
+            f"qd_max={math.degrees(self._max_joint_velocity):.0f}deg/s)"
             if self._singularity_avoidance else "OFF (pinv)"
         )
         self.get_logger().info(
@@ -1150,20 +1242,20 @@ class SpaceMouseIKNode(Node):
                     R_ee @ task_vel[3:],
                 ])
 
-                # ── デバッグ出力 (30 フレームに 1 回、入力がある場合のみ) ──
-                self._debug_frame_count += 1
-                if self._debug_frame_count % 30 == 0 and not np.allclose(task_vel_ee[3:], 0.0):
-                    np.set_printoptions(precision=3, suppress=True)
-                    self.get_logger().info(
-                        f"\n[EE mode debug]\n"
-                        f"  q_deg       = {np.round(np.rad2deg(q_full_for_fk[self._frax_indices]), 1)}\n"
-                        f"  R_ee (world←EE):\n"
-                        f"    X_ee in world = {np.round(R_ee[:, 0], 3)}  (EE赤軸)\n"
-                        f"    Y_ee in world = {np.round(R_ee[:, 1], 3)}  (EE緑軸)\n"
-                        f"    Z_ee in world = {np.round(R_ee[:, 2], 3)}  (EE青軸)\n"
-                        f"  omega_EE (指令) = {np.round(task_vel_ee[3:], 4)}\n"
-                        f"  omega_world    = {np.round(task_vel[3:], 4)}"
-                    )
+                # # ── デバッグ出力 (30 フレームに 1 回、入力がある場合のみ) ──
+                # self._debug_frame_count += 1
+                # if self._debug_frame_count % 30 == 0 and not np.allclose(task_vel_ee[3:], 0.0):
+                #     np.set_printoptions(precision=3, suppress=True)
+                #     self.get_logger().info(
+                #         f"\n[EE mode debug]\n"
+                #         f"  q_deg       = {np.round(np.rad2deg(q_full_for_fk[self._frax_indices]), 1)}\n"
+                #         f"  R_ee (world←EE):\n"
+                #         f"    X_ee in world = {np.round(R_ee[:, 0], 3)}  (EE赤軸)\n"
+                #         f"    Y_ee in world = {np.round(R_ee[:, 1], 3)}  (EE緑軸)\n"
+                #         f"    Z_ee in world = {np.round(R_ee[:, 2], 3)}  (EE青軸)\n"
+                #         f"  omega_EE (指令) = {np.round(task_vel_ee[3:], 4)}\n"
+                #         f"  omega_world    = {np.round(task_vel[3:], 4)}"
+                #     )
 
             except Exception as e:
                 self.get_logger().warn(
@@ -1234,24 +1326,28 @@ class SpaceMouseIKNode(Node):
             self._publish_commands()
             return
 
-        # ── 特異点回避デバッグ出力 (60 フレームに 1 回) ──────────────────────
-        if self._singularity_avoidance:
-            self._manip_debug_count += 1
-            if self._manip_debug_count % 60 == 0:
-                try:
-                    w = float(
-                        self._compute_manipulability(
-                            jnp.array(q_full, dtype=jnp.float64)
-                        )
-                    )
-                    near = w < self._manipulability_threshold
-                    self.get_logger().info(
-                        f"[特異点回避] 可操作度 w={w:.4f} "
-                        f"(閾値 w0={self._manipulability_threshold:.4f}, "
-                        f"{'⚠ 特異点近傍' if near else '正常範囲'})"
-                    )
-                except Exception:
-                    pass
+        # # ── 特異点回避デバッグ出力 (60 フレームに 1 回) ──────────────────────
+        # if self._singularity_avoidance:
+        #     self._manip_debug_count += 1
+        #     if self._manip_debug_count % 60 == 0:
+        #         try:
+        #             w = float(
+        #                 self._compute_manipulability(
+        #                     jnp.array(q_full, dtype=jnp.float64)
+        #                 )
+        #             )
+        #             near = w < self._manipulability_threshold
+        #             self.get_logger().info(
+        #                 f"[特異点回避] 可操作度 w={w:.4f} "
+        #                 f"(閾値 w0={self._manipulability_threshold:.4f}, "
+        #                 f"{'⚠ 特異点近傍' if near else '正常範囲'})"
+        #             )
+        #         except Exception:
+        #             pass
+
+        # ── 可操作度下限: 特異点へ近づく成分を除去 ─────────────────────────────
+        if self._manip_value_and_grad is not None:
+            qd = self._apply_manipulability_floor(q_full, qd)
 
         # ── 積分 (q = q + qd * dt) + 関節リミットクランプ ───────────────────
         with self._q_lock:
@@ -1264,6 +1360,31 @@ class SpaceMouseIKNode(Node):
             self._q_full[self._frax_indices] = self._q
 
         self._publish_commands()
+
+    def _apply_manipulability_floor(self, q_full: np.ndarray, qd: np.ndarray) -> np.ndarray:
+        """次周期の可操作度が min_manipulability を下回るなら、∇w に沿って w を下げる成分を除く。
+
+        除去後も下限を割り、かつ現在より w が下がる場合は停止 (qd = 0)。
+        w を上げる動き (特異点から離れる動き) は常に許可する。
+        """
+        import jax.numpy as jnp
+
+        def w_after(qd_ctrl):
+            q_next = q_full.copy()
+            q_next[self._frax_indices] += qd_ctrl * self._dt
+            return float(self._compute_manipulability(jnp.array(q_next, dtype=jnp.float64)))
+
+        if w_after(qd) >= self._min_manipulability:
+            return qd
+        w_now, g_full = self._manip_value_and_grad(jnp.array(q_full, dtype=jnp.float64))
+        g = np.asarray(g_full)[self._frax_indices]
+        gd = float(g @ qd)
+        gg = float(g @ g)
+        if gd < 0.0 and gg > 1e-12 and np.all(np.isfinite(g)):
+            qd = qd - (gd / gg) * g
+        if w_after(qd) < self._min_manipulability and w_after(qd) < float(w_now):
+            qd = np.zeros_like(qd)
+        return qd
 
     def _publish_commands(self):
         """現在の self._q をロボット設定に応じた関節指令トピックへ配信する。"""

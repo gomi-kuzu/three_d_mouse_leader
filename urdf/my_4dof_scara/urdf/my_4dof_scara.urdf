@@ -1,0 +1,181 @@
+<?xml version="1.0"?>
+<!-- 4-axis SCARA built from PremaidAI parts. Lengths in m. Masses/inertias are placeholders. -->
+<robot name="my_4DoF_scara">
+  <material name="white"><color rgba="0.92 0.92 0.92 1"/></material>
+  <material name="orange"><color rgba="1.0 0.55 0.1 1"/></material>
+  <material name="black"><color rgba="0.15 0.15 0.15 1"/></material>
+  <material name="gray"><color rgba="0.5 0.5 0.5 1"/></material>
+
+  <!-- base_link: table surface. Placeholder column until the base mesh is added -->
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0 0 0.05" rpy="0 0 0"/>
+      <mass value="0.3"/>
+      <inertia ixx="3.0e-4" ixy="0" ixz="0" iyy="3.0e-4" iyz="0" izz="2.0e-4"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0.0375" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.02" length="0.075"/></geometry>
+      <material name="gray"/>
+    </visual>
+  </link>
+  <joint name="J1" type="revolute">
+    <!-- limit: -88.8 .. 88.8 deg -->
+    <parent link="base_link"/>
+    <child link="link1"/>
+    <origin xyz="0 0 0.1" rpy="0 0 0"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.54985" upper="1.54985" effort="1.37" velocity="7.48"/>
+  </joint>
+  <link name="link1">
+    <!-- 121.4 g: thigh (cylindrical part) mesh, uniform density; onigiri treated as massless -->
+    <inertial>
+      <origin xyz="0.032473 0.000000 -0.001185" rpy="0 0 0"/>
+      <mass value="0.1214"/>
+      <inertia ixx="2.4677e-05" ixy="0" ixz="0" iyy="9.7953e-05" iyz="0" izz="9.1429e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link1.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="white"/>
+    </visual>
+    <!-- simplified collision -->
+    <collision name="thigh_mid">
+      <origin xyz="0.03247 0.00000 -0.00119" rpy="0 0 0"/>
+      <geometry><box size="0.06520 0.03120 0.03950"/></geometry>
+    </collision>
+    <collision name="thigh_end_J1">
+      <origin xyz="-0.00013 0.00000 -0.00119" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01560" length="0.03950"/></geometry>
+    </collision>
+    <collision name="thigh_end_J2">
+      <origin xyz="0.06507 0.00000 -0.00119" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01560" length="0.03950"/></geometry>
+    </collision>
+    <collision name="onigiri">
+      <origin xyz="-0.01850 0.00000 0.00040" rpy="0 0 0"/>
+      <geometry><box size="0.06480 0.05340 0.05100"/></geometry>
+    </collision>
+  </link>
+  <joint name="J2" type="revolute">
+    <!-- link2 v12/v13: J2 hub hole pattern rotated 45 deg -> servo 0 = elbow bent +45 deg (arm angle = 45 + q) -->
+    <!-- limit (servo angle q): -111.1 .. +105.0 deg  => arm angle -66.1 .. +150.0 deg (contact at +150.8) -->
+    <parent link="link1"/>
+    <child link="link2"/>
+    <origin xyz="0.06507 0 -0.001185" rpy="0 0 0.785398"/>
+    <axis xyz="0 0 1"/>
+    <limit lower="-1.93906" upper="1.83260" effort="1.37" velocity="7.48"/>
+  </joint>
+  <link name="link2">
+    <!-- v13: 45.7 g measured (incl. screws); CoM and inertia from v13 CAD assuming uniform density, scaled to measured mass -->
+    <inertial>
+      <origin xyz="0.043421 -0.001079 0.000000" rpy="0 0 0"/>
+      <mass value="0.0457"/>
+      <inertia ixx="2.5263e-05" ixy="-4.5566e-07" ixz="0" iyy="4.7388e-05" iyz="0" izz="2.7324e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link2.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="orange"/>
+    </visual>
+    <!-- simplified collision -->
+    <collision name="hub_J2_top">
+      <origin xyz="0.00000 0.00000 0.02600" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01750" length="0.00600"/></geometry>
+    </collision>
+    <collision name="hub_J2_bottom">
+      <origin xyz="0.00000 0.00000 -0.02600" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01750" length="0.00600"/></geometry>
+    </collision>
+    <collision name="hub_J3_top">
+      <origin xyz="0.09000 0.00000 0.02600" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01750" length="0.00600"/></geometry>
+    </collision>
+    <collision name="hub_J3_bottom">
+      <origin xyz="0.09000 0.00000 -0.02600" rpy="0 0 0"/>
+      <geometry><cylinder radius="0.01750" length="0.00600"/></geometry>
+    </collision>
+    <collision name="flange_top">
+      <origin xyz="0.04500 0.00000 0.02600" rpy="0 0 0"/>
+      <geometry><box size="0.09000 0.02400 0.00600"/></geometry>
+    </collision>
+    <collision name="flange_bottom">
+      <origin xyz="0.04500 0.00000 -0.02600" rpy="0 0 0"/>
+      <geometry><box size="0.09000 0.02400 0.00600"/></geometry>
+    </collision>
+    <!-- v12: +y side of the box is relieved for J2 up to +150 deg; keep only the -y side wall region -->
+    <collision name="box_section">
+      <origin xyz="0.03800 -0.00900 0.00000" rpy="0 0 0"/>
+      <geometry><box size="0.03000 0.00600 0.04600"/></geometry>
+    </collision>
+  </link>
+  <joint name="J3" type="revolute">
+    <!-- link2 v13: J3 hub hole pattern rotated 45 deg -> at all-zero pose link3 is parallel to link1 (hand faces forward) -->
+    <!-- mechanical angle (about -z) = 45 + q ; mechanical contact range -90.5 .. +131.1 -->
+    <!-- limit (servo angle q): -91.1 .. +86.0 deg -->
+    <parent link="link2"/>
+    <child link="link3"/>
+    <origin xyz="0.09 0 0" rpy="0 0 -0.785398"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-1.58999" upper="1.50098" effort="1.37" velocity="7.48"/>
+  </joint>
+  <link name="link3">
+    <!-- 72.6 g: root block (box shape in CAD), uniform density; horn arms treated as massless -->
+    <inertial>
+      <origin xyz="-0.001041 0.010453 0.000000" rpy="0 0 0"/>
+      <mass value="0.0726"/>
+      <inertia ixx="1.5814e-05" ixy="0" ixz="0" iyy="9.2930e-06" iyz="0" izz="1.2224e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link3.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="black"/>
+    </visual>
+    <!-- simplified collision -->
+    <collision name="root_block">
+      <origin xyz="0.00350 0.00660 0.00000" rpy="0 0 0"/>
+      <geometry><box size="0.03300 0.05500 0.03440"/></geometry>
+    </collision>
+    <collision name="arm_a">
+      <origin xyz="0.03285 -0.01595 0.00000" rpy="0 0 0"/>
+      <geometry><box size="0.02570 0.00990 0.03440"/></geometry>
+    </collision>
+    <collision name="arm_b">
+      <origin xyz="0.03285 0.02905 0.00000" rpy="0 0 0"/>
+      <geometry><box size="0.02570 0.01010 0.03440"/></geometry>
+    </collision>
+  </link>
+  <joint name="J4" type="revolute">
+    <!-- limit: -42.2 .. 28.7 deg -->
+    <parent link="link3"/>
+    <child link="link4"/>
+    <origin xyz="0.040677 0.006554 0" rpy="0 -1.5708 -1.5708"/>
+    <axis xyz="0 0 -1"/>
+    <limit lower="-0.73653" upper="0.50091" effort="1.37" velocity="7.48"/>
+  </joint>
+  <link name="link4">
+    <!-- 49.0 g: CAD box, uniform density -->
+    <inertial>
+      <origin xyz="0.009595 -0.000121 -0.000634" rpy="0 0 0"/>
+      <mass value="0.049"/>
+      <inertia ixx="7.1170e-06" ixy="0" ixz="0" iyy="1.4409e-05" iyz="0" izz="1.1918e-05"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry><mesh filename="package://three_d_mouse_leader/urdf/my_4dof_scara/meshes/my_4dof_scara_link4.stl" scale="0.001 0.001 0.001"/></geometry>
+      <material name="black"/>
+    </visual>
+    <!-- simplified collision -->
+    <collision name="motor_box">
+      <origin xyz="0.00960 -0.00012 -0.00063" rpy="0 0 0"/>
+      <geometry><box size="0.04850 0.02380 0.03430"/></geometry>
+    </collision>
+  </link>
+  <!-- tool flange placeholder on J4 axis -->
+  <joint name="tool_joint" type="fixed">
+    <parent link="link4"/>
+    <child link="tool0"/>
+    <origin xyz="0 0 0" rpy="0 0 0"/>
+  </joint>
+  <link name="tool0"/>
+</robot>

@@ -17,6 +17,9 @@
     device_path            : SpaceMouse デバイスパス (空 = 自動検出)
     gripper_init_deg       : グリッパー初期角 [degree] (デフォルト 0.0)
     velocity_frame         : 手先速度指令の基準座標系 "world" / "ee" (デフォルト "world")
+    manipulability_mode    : 可操作度の計算方法 "raw" / "normalized" (デフォルト "raw")
+    min_manipulability     : 可操作度の下限 (normalized のみ, デフォルト 0 = 無効)
+    max_joint_velocity_deg_s: IK 出力の関節速度上限 [deg/s] (デフォルト 0 = 無効)
 """
 
 import launch
@@ -252,6 +255,21 @@ def generate_launch_description():
             description='可変ダンピング開始閾値 w0 (可操作度がこれ以下になると λ が増大)',
         ),
         DeclareLaunchArgument(
+            'manipulability_mode',
+            default_value='raw',
+            description='可操作度の計算方法: "raw" (従来) / "normalized" (可動範囲内の最大値で正規化, 0〜1)',
+        ),
+        DeclareLaunchArgument(
+            'min_manipulability',
+            default_value='0.0',
+            description='可操作度の下限 (normalized のみ, 0 = 無効)。下回る方向の動きを除去',
+        ),
+        DeclareLaunchArgument(
+            'max_joint_velocity_deg_s',
+            default_value='0.0',
+            description='IK 出力の関節速度上限 [deg/s] (0 = 無効, 方向を保って一律に縮める)',
+        ),
+        DeclareLaunchArgument(
             'feedback_correction_enabled',
             default_value='false',
             description='実測角への補正を有効化 (既定: false)',
@@ -359,6 +377,12 @@ def generate_launch_description():
     )
 
     # ── ノード定義 ─────────────────────────────────────────────────────────────
+    # 小数パラメータは float に変換して渡す。launch 引数は YAML として解釈されるため、
+    # 例えば max_joint_velocity_deg_s:=60 は INTEGER になり、DOUBLE で宣言した
+    # パラメータへの代入でノードが起動時に落ちてしまう。
+    def _float(name):
+        return ParameterValue(LaunchConfiguration(name), value_type=float)
+
     spacemouse_ik_node = launch_ros.actions.Node(
         package='three_d_mouse_leader',
         executable='spacemouse_ik_node',
@@ -367,20 +391,20 @@ def generate_launch_description():
         parameters=[{
             'robot_type':          LaunchConfiguration('robot_type'),
             'urdf_path':           LaunchConfiguration('urdf_path'),
-            'control_frequency':   LaunchConfiguration('control_frequency'),
-            'lin_gain_x':          LaunchConfiguration('lin_gain_x'),
-            'lin_gain_y':          LaunchConfiguration('lin_gain_y'),
-            'lin_gain_z':          LaunchConfiguration('lin_gain_z'),
-            'rot_gain_roll':       LaunchConfiguration('rot_gain_roll'),
-            'rot_gain_pitch':      LaunchConfiguration('rot_gain_pitch'),
-            'rot_gain_yaw':        LaunchConfiguration('rot_gain_yaw'),
-            'deadzone':            LaunchConfiguration('deadzone'),
+            'control_frequency':   _float('control_frequency'),
+            'lin_gain_x':          _float('lin_gain_x'),
+            'lin_gain_y':          _float('lin_gain_y'),
+            'lin_gain_z':          _float('lin_gain_z'),
+            'rot_gain_roll':       _float('rot_gain_roll'),
+            'rot_gain_pitch':      _float('rot_gain_pitch'),
+            'rot_gain_yaw':        _float('rot_gain_yaw'),
+            'deadzone':            _float('deadzone'),
             'init_joint_positions': LaunchConfiguration('init_joint_positions'),
             'device_path':         LaunchConfiguration('device_path'),
-            'gripper_init_deg':    LaunchConfiguration('gripper_init_deg'),
-            'gripper_min_deg':     LaunchConfiguration('gripper_min_deg'),
-            'gripper_max_deg':     LaunchConfiguration('gripper_max_deg'),
-            'gripper_speed_dps':   LaunchConfiguration('gripper_speed_dps'),
+            'gripper_init_deg':    _float('gripper_init_deg'),
+            'gripper_min_deg':     _float('gripper_min_deg'),
+            'gripper_max_deg':     _float('gripper_max_deg'),
+            'gripper_speed_dps':   _float('gripper_speed_dps'),
             'auto_gripper_limits_from_urdf': LaunchConfiguration('auto_gripper_limits_from_urdf'),
             'publish_mycobot_gripper_value': LaunchConfiguration('publish_mycobot_gripper_value'),
             'mycobot_gripper_value_topic': LaunchConfiguration('mycobot_gripper_value_topic'),
@@ -404,14 +428,17 @@ def generate_launch_description():
             'velocity_frame':      LaunchConfiguration('velocity_frame'),
             'singularity_avoidance': LaunchConfiguration('singularity_avoidance'),
             'variable_damping':    LaunchConfiguration('variable_damping'),
-            'damping_lambda':      LaunchConfiguration('damping_lambda'),
-            'manipulability_threshold': LaunchConfiguration('manipulability_threshold'),
+            'damping_lambda':      _float('damping_lambda'),
+            'manipulability_threshold': _float('manipulability_threshold'),
+            'manipulability_mode': LaunchConfiguration('manipulability_mode'),
+            'min_manipulability': _float('min_manipulability'),
+            'max_joint_velocity_deg_s': _float('max_joint_velocity_deg_s'),
             'feedback_correction_enabled': LaunchConfiguration('feedback_correction_enabled'),
             'feedback_correction_only_when_commanding': LaunchConfiguration('feedback_correction_only_when_commanding'),
-            'feedback_correction_alpha': LaunchConfiguration('feedback_correction_alpha'),
-            'feedback_correction_deadband_deg': LaunchConfiguration('feedback_correction_deadband_deg'),
-            'feedback_correction_max_step_deg': LaunchConfiguration('feedback_correction_max_step_deg'),
-            'feedback_correction_command_threshold': LaunchConfiguration('feedback_correction_command_threshold'),
+            'feedback_correction_alpha': _float('feedback_correction_alpha'),
+            'feedback_correction_deadband_deg': _float('feedback_correction_deadband_deg'),
+            'feedback_correction_max_step_deg': _float('feedback_correction_max_step_deg'),
+            'feedback_correction_command_threshold': _float('feedback_correction_command_threshold'),
             'profile_ik_timing': LaunchConfiguration('profile_ik_timing'),
             'timing_log_every_n': LaunchConfiguration('timing_log_every_n'),
         }],
